@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.1
+- Sammel-Buttons aufgeräumt: „Alle Verdächtigen auswählen“ und „Auswahl leeren“ entfernt (Auswahl weiter per Kopf-Checkbox und Shift-Klick).
+- Buttons heißen jetzt kurz „Blockieren (n)“, „Entfernen“, „Als echt markieren“ und passen in eine Zeile.
+
 ## 0.14.0
 - Neu: Konten nur **als Follower entfernen** statt blockieren – Button „Entfernen“ pro Zeile und „Ausgewählte entfernen“. Dafür optionaler Lernschritt 3 (mit Testkonto-Button und Anfrage-Auswahl wie bei Schritt 2).
 - Warteschlange führt beide Aktionen aus (Tempo, Tageslimit und Pausen gelten gemeinsam); Statistik zeigt blockiert und entfernt getrennt.

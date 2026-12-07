@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.14.0
+// @version      0.14.1
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.14.0';
+  const VERSION = '0.14.1';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -1457,11 +1457,9 @@
         <label><input type="checkbox" data-filter="showDone"> Erledigte zeigen</label>
       </section>
       <section class="bulk">
-        <button data-act="selsus">Alle Verdächtigen auswählen</button>
-        <button data-act="selnone">Auswahl leeren</button>
-        <button class="danger" data-act="blocksel">Ausgewählte blockieren (<span class="seln">0</span>)</button>
-        <button data-act="removesel" title="Nur als Follower entfernen – sie können dir wieder folgen">Ausgewählte entfernen</button>
-        <button data-act="wlsel">Ausgewählte als echt markieren</button>
+        <button class="danger" data-act="blocksel">Blockieren (<span class="seln">0</span>)</button>
+        <button data-act="removesel" title="Nur als Follower entfernen – sie können dir wieder folgen">Entfernen</button>
+        <button data-act="wlsel">Als echt markieren</button>
       </section>
       <div class="lbl"><em>03</em> / Verdächtige Konten</div>
       <div class="tablewrap"><table>

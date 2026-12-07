@@ -94,9 +94,9 @@ Häufige Ursachen:
 
 ### 4. Aufräumen
 
-Beide Schritte haben jetzt ein ✓. Klicke Zeilen in der Liste an (**Shift + Klick** wählt einen ganzen Bereich) und dann **„Ausgewählte blockieren“** – oder einzelne Konten direkt mit **„Blocken“**. Echte Konten markierst du mit **„Echt“**, dann tauchen sie nie wieder auf.
+Beide Schritte haben jetzt ein ✓. Klicke Zeilen in der Liste an (**Shift + Klick** wählt einen ganzen Bereich) und dann **„Blockieren (n)“** unter dem Filter – oder einzelne Konten direkt mit **„Blocken“**. Echte Konten markierst du mit **„Echt“**, dann tauchen sie nie wieder auf.
 
-**Lieber nicht blockieren?** Mit **„Entfernen“** bzw. **„Ausgewählte entfernen“** werden Konten nur als Follower entfernt – sie können dir später wieder folgen. Dafür einmal den optionalen **Lernschritt 3** ausführen: „Testkonto öffnen“ → im Profil **„…“ → Follower entfernen** → bestätigen.
+**Lieber nicht blockieren?** Mit **„Entfernen“** (Zeile oder Sammel-Button) werden Konten nur als Follower entfernt – sie können dir später wieder folgen. Dafür einmal den optionalen **Lernschritt 3** ausführen: „Testkonto öffnen“ → im Profil **„…“ → Follower entfernen** → bestätigen.
 
 <img src="docs/anleitung/6-aufraeumen.png" alt="Panel mit Auswahl" width="100%">
 
@@ -181,7 +181,7 @@ A Tampermonkey userscript that finds bot followers on [Threads](https://www.thre
 1. **Learn the follower query:** on **your own** profile open “Followers” and scroll down a bit.
 2. **Scan followers** („Follower scannen“). Profiles are then checked automatically.
 3. **Learn the block action:** click „Testkonto öffnen“ (open test account) at step 2 and block that bot via „…“ → Block – **in the browser, not in the Threads app**. If it isn't recognised, use „Block nicht erkannt? Anfrage auswählen“ right below step 2.
-4. **Clean up:** click rows (**Shift + click** selects a range) → „Ausgewählte blockieren“ (block selected). Mark real accounts with „Echt“.
+4. **Clean up:** click rows (**Shift + click** selects a range) → „Blockieren (n)“ (block selected). Mark real accounts with „Echt“.
 
 Start small – block 5–10 accounts first and check the log. Defaults: 20–40 s random delay, max. 150 blocks/day, active 8–23 h with random coffee breaks, scans the newest 1000 followers first, automatic 24 h pause when Meta rate-limits. Everything – speed presets, per-signal weights, protect/spam word lists, autopilot – is adjustable under „Einstellungen“ (settings).
 
