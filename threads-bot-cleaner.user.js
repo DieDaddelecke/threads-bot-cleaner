@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.14.1
+// @version      0.14.2
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.14.1';
+  const VERSION = '0.14.2';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -117,6 +117,7 @@
     sinceBreak: 0,
     nextBreakAfter: 0,
     hoursOverrideDay: '',
+    limitOverrideDay: store.get('limitOverrideDay', ''),
     checking: false,
     stopCheck: false,
     checkInfo: '',
@@ -1165,7 +1166,7 @@
         break;
       }
       rollDay();
-      if (S.stats.count >= S.settings.dailyLimit) {
+      if (S.stats.count >= S.settings.dailyLimit && S.limitOverrideDay !== today()) {
         S.pausedUntil = nextMidnight(); S.pauseReason = 'Tageslimit'; persist('pausedUntil');
         log('Tageslimit (' + S.settings.dailyLimit + ') erreicht – weiter ab ' + fmtTime(S.pausedUntil) + '.', 'warn');
         break;
@@ -1310,6 +1311,9 @@
   button.primary:hover:not([disabled]) { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
   button.danger:hover:not([disabled]) { background: #8f1d17; }
+  button.rem { background: #c2700f; color: #fff; border-color: #c2700f; }
+  button.rem:hover:not([disabled]) { background: #9a5808; border-color: #9a5808; }
+  .limo { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12.5px; }
   button.link { background: none; border: none; color: var(--accent-ink); padding: 0 4px; font-family: var(--f-body); font-size: 12.5px; font-weight: 500;
     letter-spacing: 0; text-transform: none; text-decoration: underline; text-underline-offset: 3px; }
   button.link:hover:not([disabled]) { background: none; color: var(--accent); }
@@ -1458,7 +1462,7 @@
       </section>
       <section class="bulk">
         <button class="danger" data-act="blocksel">Blockieren (<span class="seln">0</span>)</button>
-        <button data-act="removesel" title="Nur als Follower entfernen – sie können dir wieder folgen">Entfernen</button>
+        <button class="rem" data-act="removesel" title="Nur als Follower entfernen – sie können dir wieder folgen">Entfernen (<span class="seln">0</span>)</button>
         <button data-act="wlsel">Als echt markieren</button>
       </section>
       <div class="lbl"><em>03</em> / Verdächtige Konten</div>
@@ -1491,6 +1495,7 @@
   const UI = {
     host: null, root: null, open: false, parts: new Set(), timer: null, visibleIds: [],
     q(sel) { return this.root ? this.root.querySelector(sel) : null; },
+    qa(sel) { return this.root ? [...this.root.querySelectorAll(sel)] : []; },
 
     dirty(...p) {
       p.forEach((x) => this.parts.add(x));
@@ -1657,6 +1662,13 @@
         const t = e.target; const d = t.dataset;
         if (d.sel) {
           /* über click → selectRange */
+        } else if ('limo' in d) {
+          S.limitOverrideDay = t.checked ? today() : ''; persist('limitOverrideDay');
+          if (t.checked) {
+            log('Tageslimit für heute manuell aufgehoben.', 'warn');
+            if (S.pauseReason === 'Tageslimit') { S.pausedUntil = 0; S.pauseReason = ''; persist('pausedUntil'); }
+          } else log('Tageslimit gilt wieder.');
+          this.dirty('queue');
         } else if ('selall' in d) {
           for (const id of this.visibleIds) { if (t.checked) S.selected.add(id); else S.selected.delete(id); }
           this.dirty('table');
@@ -1768,7 +1780,7 @@
         if (cb.checked) S.selected.add(x.dataset.sel); else S.selected.delete(x.dataset.sel);
       }
       this.lastSel = cb.dataset.sel;
-      this.q('.seln').textContent = S.selected.size;
+      this.qa('.seln').forEach((x) => { x.textContent = S.selected.size; });
     },
 
     render() {
@@ -1979,7 +1991,8 @@
           : '<button class="primary" data-act="qstart" ' + (S.queue.length && S.blockTpl ? '' : 'disabled') + '>Starten</button>') +
         ' <button data-act="qclear" ' + (S.queue.length ? '' : 'disabled') + '>Leeren</button>' +
         (!S.blockTpl && S.queue.length ? ' <span class="warnbox">Erst Lernschritt 2 ausführen.</span>' : '') +
-        '</div>';
+        '</div>' +
+        '<label class="limo" title="Gilt nur bis Mitternacht. Höheres Risiko, dass Meta bremst."><input type="checkbox" data-limo' + (S.limitOverrideDay === today() ? ' checked' : '') + '> Tageslimit heute ignorieren</label>';
     },
 
     renderTable() {
@@ -2024,7 +2037,7 @@
         '<tr><td colspan="7" class="empty">' + (nUsers ? 'Keine Treffer für diesen Filter.' : 'Noch keine Follower geladen.') + '</td></tr>';
       this.q('.more').textContent = (rows.length > LIMIT ? 'Zeige ' + LIMIT + ' von ' + rows.length + ' – Filter eingrenzen. ' : rows.length + ' Konten angezeigt · ') +
         nUsers + ' Follower bekannt · ' + countSuspicious() + ' verdächtig';
-      this.q('.seln').textContent = S.selected.size;
+      this.qa('.seln').forEach((x) => { x.textContent = S.selected.size; });
       const sa = this.q('[data-selall]');
       if (sa) sa.checked = this.visibleIds.length > 0 && this.visibleIds.every((id) => S.selected.has(id));
     },

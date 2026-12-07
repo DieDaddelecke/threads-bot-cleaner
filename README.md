@@ -96,7 +96,7 @@ Häufige Ursachen:
 
 Beide Schritte haben jetzt ein ✓. Klicke Zeilen in der Liste an (**Shift + Klick** wählt einen ganzen Bereich) und dann **„Blockieren (n)“** unter dem Filter – oder einzelne Konten direkt mit **„Blocken“**. Echte Konten markierst du mit **„Echt“**, dann tauchen sie nie wieder auf.
 
-**Lieber nicht blockieren?** Mit **„Entfernen“** (Zeile oder Sammel-Button) werden Konten nur als Follower entfernt – sie können dir später wieder folgen. Dafür einmal den optionalen **Lernschritt 3** ausführen: „Testkonto öffnen“ → im Profil **„…“ → Follower entfernen** → bestätigen.
+**Lieber nicht blockieren?** Mit **„Entfernen“** (Zeile oder orangener Sammel-Button) werden Konten nur als Follower entfernt – sie können dir später wieder folgen. Dafür einmal den optionalen **Lernschritt 3** ausführen: „Testkonto öffnen“ → im Profil **„…“ → Follower entfernen** → bestätigen.
 
 <img src="docs/anleitung/6-aufraeumen.png" alt="Panel mit Auswahl" width="100%">
 

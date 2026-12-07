@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.2
+- „Entfernen“ hat eine eigene Farbe (Orange) und zeigt die Anzahl ausgewählter Konten.
+- Neue Option unter der Warteschlange: „Tageslimit heute ignorieren“ (gilt bis Mitternacht, hebt eine laufende Tageslimit-Pause auf).
+
 ## 0.14.1
 - Sammel-Buttons aufgeräumt: „Alle Verdächtigen auswählen“ und „Auswahl leeren“ entfernt (Auswahl weiter per Kopf-Checkbox und Shift-Klick).
 - Buttons heißen jetzt kurz „Blockieren (n)“, „Entfernen“, „Als echt markieren“ und passen in eine Zeile.
