@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.13.0
+// @version      0.14.0
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.13.0';
+  const VERSION = '0.14.0';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -88,6 +88,10 @@
     users: store.get('users', {}),
     whitelist: new Set(store.get('whitelist', [])),
     blocked: store.get('blocked', {}),
+    removed: store.get('removed', {}),       // als Follower entfernt
+    removeTpl: store.get('removeTpl', null),
+    removeIssue: store.get('removeIssue', null),
+    queueAct: store.get('queueAct', {}),     // id → 'remove' (sonst blocken)
     failed: store.get('failed', {}),
     queue: store.get('queue', []),
     queueActive: store.get('queueActive', false),
@@ -310,7 +314,8 @@
       if (S.captured.length > 40) S.captured.length = 40;
 
       if (isFollowerReq(req, fname)) handleFollowerResponse(req, fname, text, false);
-      if (isBlockReq(req, fname)) handleBlockRequest(req, fname, status, text, false);
+      if (isBlockReq(req, fname)) handleActionRequest(req, fname, status, text, false, 'block');
+      else if (isRemoveReq(req, fname)) handleActionRequest(req, fname, status, text, false, 'remove');
       UI.dirty('setup', 'debug');
     } catch (e) {
       console.warn('[TBC] capture', e);
@@ -787,7 +792,7 @@
   }
 
 
-  function isDone(id) { return !!S.blocked[id] || S.whitelist.has(id); }
+  function isDone(id) { return !!S.blocked[id] || !!S.removed[id] || S.whitelist.has(id); }
 
   function filteredRows() {
     const th = S.settings.threshold;
@@ -922,6 +927,11 @@
 
   /* -------------------------------------------------------- block learn */
 
+  function isRemoveReq(req, fname) {
+    if ((req.method || 'GET') === 'GET') return false;
+    return /remove.?follower|removefollower|remove_follower/i.test(fname + ' ' + req.url);
+  }
+
   function isBlockReq(req, fname) {
     if ((req.method || 'GET') === 'GET') return false;
     const s = (fname + ' ' + req.url).toLowerCase();
@@ -996,41 +1006,54 @@
     return null;
   }
 
-  function handleBlockRequest(req, fname, status, text, manual) {
+  // Lernen einer Aktion: 'block' (Blockieren) oder 'remove' (Follower entfernen)
+  const ACT = {
+    block: { tpl: 'blockTpl', done: 'blocked', issue: 'blockIssue', step: 2, noun: 'Block', verb: 'blockieren', menu: 'Blockieren', okMsg: '✓ Block-Aktion gelernt! Öffne das Panel und blocke den Rest.' },
+    remove: { tpl: 'removeTpl', done: 'removed', issue: 'removeIssue', step: 3, noun: 'Entfernen', verb: 'als Follower entfernen', menu: 'Follower entfernen', okMsg: '✓ „Follower entfernen“ gelernt! In der Liste gibt es jetzt den Button „Entfernen“.' },
+  };
+
+  function handleActionRequest(req, fname, status, text, manual, kind) {
+    const A = ACT[kind || 'block'];
     if (status < 200 || status >= 300) return false;
     const res = { ok: true, status, text, json: parseJSONLoose(text) };
-    const issue = (reason) => { S.blockIssue = { reason, at: Date.now() }; persist('blockIssue'); UI.dirty('setup'); };
+    const issue = (reason) => { S[A.issue] = { reason, at: Date.now() }; persist(A.issue); UI.dirty('setup'); };
     if (!manual && classify(res) !== 'ok') {
-      log('Block-Anfrage erkannt, aber die Antwort war ein Fehler – nicht gelernt.', 'warn');
-      issue('Threads hat beim Blocken einen Fehler gemeldet. Bitte nochmal versuchen – oder einen anderen Bot nehmen.');
+      log(A.noun + '-Anfrage erkannt, aber die Antwort war ein Fehler – nicht gelernt.', 'warn');
+      issue('Threads hat beim ' + (kind === 'remove' ? 'Entfernen' : 'Blocken') + ' einen Fehler gemeldet. Bitte nochmal versuchen – oder ein anderes Konto nehmen.');
       return false;
     }
     const raw = makeTemplate(req, fname);
     const found = findTarget(raw, manual);
     if (!found) {
-      log('Block-Aktion erkannt, aber das Zielkonto ist unklar. Erst „Follower scannen“, dann einen Bot aus der Liste per Hand blockieren.', 'warn');
+      log(A.noun + '-Aktion erkannt, aber das Zielkonto ist unklar.', 'warn');
       issue(Object.keys(S.users).length
-        ? 'Block erkannt, aber das Konto steht nicht in deiner gescannten Follower-Liste. Nimm einen Bot aus der Liste (Button „Testkonto öffnen“).'
-        : 'Block erkannt, aber es wurde noch nicht gescannt. Erst „Follower scannen“, dann einen Bot aus der Liste blockieren.');
+        ? A.noun + ' erkannt, aber das Konto steht nicht in deiner gescannten Follower-Liste. Nimm ein Konto aus der Liste (Button „Testkonto öffnen“).'
+        : A.noun + ' erkannt, aber es wurde noch nicht gescannt. Erst „Follower scannen“, dann ein Konto aus der Liste ' + A.verb + '.');
       return false;
     }
     const tpl = placeTarget(raw, found.value);
-    if (!(tpl.url + tpl.body).includes(PH)) { log('Block-Aktion: Ziel-ID nicht ersetzbar – nicht gelernt.', 'err'); issue('Block erkannt, aber nicht auswertbar. Bitte „Diagnose-Info kopieren“ und als Issue melden.'); return false; }
+    if (!(tpl.url + tpl.body).includes(PH)) { log(A.noun + '-Aktion: Ziel-ID nicht ersetzbar – nicht gelernt.', 'err'); issue(A.noun + ' erkannt, aber nicht auswertbar. Bitte „Diagnose-Info kopieren“ und als Issue melden.'); return false; }
     tpl.idField = found.field;
     tpl.sample = found.username ? '@' + found.username : found.value;
-    S.blockTpl = tpl;
-    persist('blockTpl');
+    S[A.tpl] = tpl;
+    persist(A.tpl);
     if (found.userId) {
-      S.blocked[found.userId] = Date.now();
+      S[A.done][found.userId] = Date.now();
       S.queue = S.queue.filter((x) => x !== found.userId);
-      persist('blocked', 'queue');
+      delete S.queueAct[found.userId];
+      persist(A.done, 'queue', 'queueAct');
     }
-    log('Block-Aktion gelernt (' + (tpl.friendly || shortUrl(tpl.url)) + ') – Testkonto ' + tpl.sample + '.', 'ok');
-    S.blockIssue = null; S.pendingTest = null; S.showPick = false; persist('blockIssue', 'pendingTest');
-    UI.flashHint('✓ Block-Aktion gelernt! Öffne das Panel und blocke den Rest.');
+    log(A.noun + '-Aktion gelernt (' + (tpl.friendly || shortUrl(tpl.url)) + ') – Testkonto ' + tpl.sample + '.', 'ok');
+    S[A.issue] = null; persist(A.issue);
+    if (S.pendingTest && (S.pendingTest.kind || 'block') === kind) { S.pendingTest = null; persist('pendingTest'); }
+    if (S.showPick === kind) S.showPick = false;
+    UI.flashHint(A.okMsg);
     UI.dirty('setup', 'table', 'queue');
     return true;
   }
+
+  function handleBlockRequest(req, fname, status, text, manual) { return handleActionRequest(req, fname, status, text, manual, 'block'); }
+
 
   function pickTestAccount() {
     let best = null; let bestS = -1;
@@ -1054,22 +1077,26 @@
     if (S.stats.day !== today()) { S.stats = { day: today(), count: 0 }; persist('stats'); }
   }
 
-  function enqueue(ids, front) {
+  function enqueue(ids, front, action) {
     let n = 0;
     const qset = new Set(S.queue);
     const list = front ? [...ids].reverse() : ids;
     for (const id of list) {
       if (isDone(id) || qset.has(id)) continue;
       if (front) S.queue.unshift(id); else S.queue.push(id);
+      if (action === 'remove') S.queueAct[id] = 'remove'; else delete S.queueAct[id];
       qset.add(id); n++;
     }
-    persist('queue');
+    persist('queue', 'queueAct');
     UI.dirty('queue', 'table');
     return n;
   }
 
   function startQueue() {
-    if (!S.blockTpl) { log('Erst Lernschritt 2: einen Bot einmal per Hand blockieren.', 'warn'); return; }
+    const needRemove = S.queue.some((id) => S.queueAct[id] === 'remove');
+    const needBlock = S.queue.some((id) => S.queueAct[id] !== 'remove');
+    if (needBlock && !S.blockTpl) { log('Erst Lernschritt 2: einen Bot einmal per Hand blockieren.', 'warn'); return; }
+    if (needRemove && !S.removeTpl) { log('Erst Lernschritt 3: einmal ein Konto per Hand als Follower entfernen.', 'warn'); return; }
     S.queueActive = true;
     persist('queueActive');
     runQueue();
@@ -1148,14 +1175,18 @@
       if (isDone(id)) { S.queue.shift(); persist('queue'); continue; }
 
       let res;
-      try { res = await replay(fillTarget(S.blockTpl, u)); } catch (e) { res = { ok: false, status: 0, text: String(e), json: null }; }
+      const act = S.queueAct[id] === 'remove' ? 'remove' : 'block';
+      const actTpl = act === 'remove' ? S.removeTpl : S.blockTpl;
+      if (!actTpl) { log('Für „' + (act === 'remove' ? 'Entfernen' : 'Blocken') + '“ fehlt der Lernschritt – Warteschlange gestoppt.', 'warn'); keepActive = false; break; }
+      try { res = await replay(fillTarget(actTpl, u)); } catch (e) { res = { ok: false, status: 0, text: String(e), json: null }; }
       const c = classify(res);
 
       if (c === 'ok') {
-        S.blocked[id] = Date.now(); S.queue.shift(); S.stats.count++;
+        S[act === 'remove' ? 'removed' : 'blocked'][id] = Date.now(); S.queue.shift(); S.stats.count++;
+        delete S.queueAct[id]; persist('queueAct', 'removed');
         errStreak = 0; tokenWaits = 0;
         persist('blocked', 'queue', 'stats');
-        log('Blockiert: @' + u.username, 'ok');
+        log((act === 'remove' ? 'Als Follower entfernt: @' : 'Blockiert: @') + u.username, 'ok');
       } else if (c === 'notoken') {
         if (++tokenWaits > 24) { log('Keine Sitzungs-Tokens – bitte die Threads-Seite neu laden.', 'err'); keepActive = false; break; }
         await sleep(5000);
@@ -1263,7 +1294,7 @@
   .lbl em { font-style: normal; color: var(--ink); }
   section { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-  .setup { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: .5px solid var(--line-strong); background: var(--raised); }
+  .setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0; border: .5px solid var(--line-strong); background: var(--raised); }
   .step { display: flex; gap: 12px; align-items: flex-start; line-height: 1.5; padding: 12px 14px; }
   .step + .step { border-left: .5px solid var(--line); }
   .step .n { flex: 0 0 auto; font-family: var(--f-mono); font-size: 11px; font-weight: 700; padding: 2px 6px; border: .5px solid var(--line-strong); color: var(--muted); }
@@ -1429,6 +1460,7 @@
         <button data-act="selsus">Alle Verdächtigen auswählen</button>
         <button data-act="selnone">Auswahl leeren</button>
         <button class="danger" data-act="blocksel">Ausgewählte blockieren (<span class="seln">0</span>)</button>
+        <button data-act="removesel" title="Nur als Follower entfernen – sie können dir wieder folgen">Ausgewählte entfernen</button>
         <button data-act="wlsel">Ausgewählte als echt markieren</button>
       </section>
       <div class="lbl"><em>03</em> / Verdächtige Konten</div>
@@ -1482,8 +1514,8 @@
       setInterval(() => { this.mount(); this.updateHint(); }, 3000);
       // Gelernt in einem anderen Tab? Übernehmen.
       W.addEventListener('storage', (e) => {
-        if (e.key === NS + 'blockTpl' || e.key === NS + 'followerTpl') {
-          S.blockTpl = store.get('blockTpl', null); S.followerTpl = store.get('followerTpl', null);
+        if (e.key === NS + 'blockTpl' || e.key === NS + 'followerTpl' || e.key === NS + 'removeTpl') {
+          S.blockTpl = store.get('blockTpl', null); S.followerTpl = store.get('followerTpl', null); S.removeTpl = store.get('removeTpl', null);
           S.blockIssue = store.get('blockIssue', null); S.pendingTest = store.get('pendingTest', null);
           this.dirty('setup', 'queue', 'bar');
         }
@@ -1515,10 +1547,14 @@
             return;
           }
         }
-        const b = e.target.closest('[data-act],[data-block],[data-wl],[data-unwl],[data-unq],[data-capf],[data-capb],[data-chk],[data-tab],[data-preset],[data-strict]');
+        const b = e.target.closest('[data-act],[data-block],[data-remove],[data-wl],[data-unwl],[data-unq],[data-capf],[data-capb],[data-chk],[data-tab],[data-preset],[data-strict]');
         if (!b) return;
         const d = b.dataset;
         if (d.block) { enqueue([d.block], true); startQueue(); return; }
+        if (d.remove) {
+          if (!S.removeTpl) { this.flashHint('Für „Entfernen“ zuerst Lernschritt 3: einmal ein Konto per Hand als Follower entfernen.'); log('Erst Lernschritt 3 (Follower entfernen) ausführen.', 'warn'); return; }
+          enqueue([d.remove], true, 'remove'); startQueue(); return;
+        }
         if (d.tab) { S.setTab = d.tab; this.dirty('settings'); return; }
         if (d.preset) {
           const pr = PRESETS[d.preset];
@@ -1541,7 +1577,7 @@
         }
         if (d.capb) {
           const c = S.captured[+d.capb];
-          if (c) handleBlockRequest(c.req, c.friendly, c.status, c.text, true);
+          if (c) handleActionRequest(c.req, c.friendly, c.status, c.text, true, d.kind === 'remove' ? 'remove' : 'block');
           return;
         }
         switch (d.act) {
@@ -1565,7 +1601,16 @@
             if (!S.selected.size) break;
             const n = enqueue([...S.selected]);
             S.selected.clear();
-            log(n + ' Konten in die Warteschlange gelegt.');
+            log(n + ' Konten zum Blocken in die Warteschlange gelegt.');
+            startQueue();
+            break;
+          }
+          case 'removesel': {
+            if (!S.selected.size) break;
+            if (!S.removeTpl) { this.flashHint('Für „Entfernen“ zuerst Lernschritt 3: einmal ein Konto per Hand als Follower entfernen.'); break; }
+            const n = enqueue([...S.selected], false, 'remove');
+            S.selected.clear();
+            log(n + ' Konten zum Entfernen in die Warteschlange gelegt.');
             startQueue();
             break;
           }
@@ -1584,15 +1629,16 @@
             S.pausedUntil = 0; S.pauseReason = ''; persist('pausedUntil'); this.dirty('queue'); break;
           case 'resetf': S.followerTpl = null; S.warnedOtherProfile = false; persist('followerTpl'); log('Follower-Abfrage zurückgesetzt.'); this.dirty('setup', 'bar'); break;
           case 'resetb': S.blockTpl = null; persist('blockTpl'); log('Block-Aktion zurückgesetzt.'); this.dirty('setup', 'queue'); break;
+          case 'resetr': S.removeTpl = null; persist('removeTpl'); log('„Follower entfernen“ zurückgesetzt.'); this.dirty('setup', 'queue'); break;
           case 'copydebug': copyDebug(); break;
           case 'opentest': {
-            const un = b.dataset.user;
-            S.pendingTest = { username: un, at: Date.now() }; persist('pendingTest');
-            log('Testkonto @' + un + ' geöffnet – jetzt dort „…“ → Blockieren.');
+            const un = b.dataset.user; const kind = b.dataset.kind === 'remove' ? 'remove' : 'block';
+            S.pendingTest = { username: un, at: Date.now(), kind }; persist('pendingTest');
+            log('Testkonto @' + un + ' geöffnet – jetzt dort „…“ → ' + ACT[kind].menu + '.');
             location.assign('/@' + encodeURIComponent(un));
             break;
           }
-          case 'pick': S.showPick = !S.showPick; this.dirty('setup'); break;
+          case 'pick': { const k = d.kind === 'remove' ? 'remove' : 'block'; S.showPick = S.showPick === k ? false : k; this.dirty('setup'); break; }
           case 'settings': this.toggleSettings(); break;
           case 'settings-close': this.toggleSettings(false); break;
           case 'resetw': S.settings.weights = Object.assign({}, DEFAULT_W); persist('settings'); this.dirty('settings', 'table'); break;
@@ -1762,33 +1808,43 @@
           : 'Öffne <b>dein eigenes</b> Profil → tippe auf „Follower“ und scrolle in der Liste ein Stück nach unten.') +
         '</div></div>' +
         '<div class="step ' + (b ? 'ok' : '') + '"><span class="n">2</span><div><b>Block-Aktion:</b> ' +
-        (b ? '✓ gelernt (Test: ' + esc(b.sample) + ') <button class="link" data-act="resetb">zurücksetzen</button>' : this.step2Html(nUsers)) +
+        (b ? '✓ gelernt (Test: ' + esc(b.sample) + ') <button class="link" data-act="resetb">zurücksetzen</button>' : this.learnHtml(nUsers, 'block')) +
+        '</div></div>' +
+        '<div class="step ' + (S.removeTpl ? 'ok' : '') + '"><span class="n">3</span><div><b>Follower entfernen</b> <span class="muted">(optional)</span>: ' +
+        (S.removeTpl ? '✓ gelernt (Test: ' + esc(S.removeTpl.sample) + ') <button class="link" data-act="resetr">zurücksetzen</button>' : this.learnHtml(nUsers, 'remove')) +
         '</div></div>' +
         '<div class="tok">Sitzung: ' + (tok ? '✓ bereit' : '… warte auf Tokens (Seite kurz scrollen)') + '</div>';
     },
 
-    step2Html(nUsers) {
-      if (!nUsers) return 'Nach Schritt 1 und dem ersten Scan: einen eindeutigen Bot einmal per Hand blockieren.';
+    learnHtml(nUsers, kind) {
+      const A = ACT[kind];
+      const isRm = kind === 'remove';
+      if (!nUsers) return isRm ? 'Wer Konten lieber nur als Follower entfernt statt blockiert: nach dem ersten Scan einmal per Hand entfernen.' : 'Nach Schritt 1 und dem ersten Scan: einen eindeutigen Bot einmal per Hand blockieren.';
       const t = pickTestAccount();
-      const pt = S.pendingTest;
-      let h = 'Einmal einen Bot <b>hier im Browser auf threads.com</b> blockieren – <b>nicht in der Threads-App</b>, die sieht das Tool nicht.' +
+      const pt = S.pendingTest && (S.pendingTest.kind || 'block') === kind ? S.pendingTest : null;
+      const iss = S[A.issue];
+      let h = (isRm
+        ? 'Damit du Konten auch nur <b>als Follower entfernen</b> kannst (sie können dir wieder folgen): einmal ein Konto <b>hier im Browser</b> entfernen.'
+        : 'Einmal einen Bot <b>hier im Browser auf threads.com</b> blockieren – <b>nicht in der Threads-App</b>, die sieht das Tool nicht.') +
         '<div class="s2row">' +
-        (t ? '<button class="primary sm" data-act="opentest" data-user="' + esc(t.username) + '">Testkonto öffnen: @' + esc(t.username) + '</button>' : '') +
-        '<span class="muted">dann oben rechts im Profil <b>„…“ → Blockieren</b> → bestätigen</span></div>';
-      if (S.blockIssue) h += '<div class="s2issue">⚠ ' + esc(S.blockIssue.reason) + '</div>';
-      if (S.blockIssue || pt) {
-        h += '<div class="s2row"><button class="link" data-act="pick">' + (S.showPick ? 'Auswahl schließen' : 'Block nicht erkannt? Anfrage auswählen') + '</button></div>';
-        if (S.showPick) {
-          const cands = S.captured.filter((c) => c.method !== 'GET').sort((a, b) => (/block/i.test(b.friendly + b.url) ? 1 : 0) - (/block/i.test(a.friendly + a.url) ? 1 : 0)).slice(0, 8);
+        (t ? '<button class="' + (isRm ? '' : 'primary ') + 'sm" data-act="opentest" data-kind="' + kind + '" data-user="' + esc(t.username) + '">Testkonto öffnen: @' + esc(t.username) + '</button>' : '') +
+        '<span class="muted">dann oben rechts im Profil <b>„…“ → ' + A.menu + '</b> → bestätigen</span></div>';
+      if (iss) h += '<div class="s2issue">⚠ ' + esc(iss.reason) + '</div>';
+      if (iss || pt) {
+        const re = isRm ? /remove|follower/i : /block/i;
+        h += '<div class="s2row"><button class="link" data-act="pick" data-kind="' + kind + '">' + (S.showPick === kind ? 'Auswahl schließen' : A.noun + ' nicht erkannt? Anfrage auswählen') + '</button></div>';
+        if (S.showPick === kind) {
+          const cands = S.captured.filter((c) => c.method !== 'GET').sort((a, b) => (re.test(b.friendly + b.url) ? 1 : 0) - (re.test(a.friendly + a.url) ? 1 : 0)).slice(0, 8);
           h += '<div class="pick">' + (cands.length
-            ? '<div class="muted">Zuletzt mitgelesene Aktionen – wähle die, die beim Blockieren entstanden ist (meist mit „Block“ im Namen):</div>' +
-              cands.map((c) => '<div class="pick-row"><code>' + esc(c.friendly || shortUrl(c.url)) + '</code>' + (/block/i.test(c.friendly + c.url) ? ' <span class="tag q">wahrscheinlich</span>' : '') +
-                ' <button class="sm" data-capb="' + S.captured.indexOf(c) + '">Das war der Block</button></div>').join('')
-            : '<div class="muted">In diesem Tab wurde noch keine Aktion mitgelesen. Blockiere den Bot in <b>diesem</b> Browser-Tab und öffne dann die Auswahl erneut.</div>') + '</div>';
+            ? '<div class="muted">Zuletzt mitgelesene Aktionen – wähle die, die beim ' + (isRm ? 'Entfernen' : 'Blockieren') + ' entstanden ist:</div>' +
+              cands.map((c) => '<div class="pick-row"><code>' + esc(c.friendly || shortUrl(c.url)) + '</code>' + (re.test(c.friendly + c.url) ? ' <span class="tag q">wahrscheinlich</span>' : '') +
+                ' <button class="sm" data-capb="' + S.captured.indexOf(c) + '" data-kind="' + kind + '">Das war ' + (isRm ? 'das Entfernen' : 'der Block') + '</button></div>').join('')
+            : '<div class="muted">In diesem Tab wurde noch keine Aktion mitgelesen. Führe die Aktion in <b>diesem</b> Browser-Tab aus und öffne dann die Auswahl erneut.</div>') + '</div>';
         }
       }
       return h;
     },
+
 
     flashHint(text) {
       const h = this.q('.hint'); if (!h) return;
@@ -1799,8 +1855,11 @@
     updateHint() {
       const h = this.q('.hint'); if (!h) return;
       const pt = S.pendingTest;
-      if (pt && !S.blockTpl && currentProfile() === String(pt.username).toLowerCase() && Date.now() - pt.at < 3600e3) {
-        h.innerHTML = '<b>Lernschritt 2:</b> Blockiere jetzt <b>@' + esc(pt.username) + '</b> – oben rechts im Profil <b>„…“ → Blockieren</b> → bestätigen.';
+      const kind = pt && pt.kind === 'remove' ? 'remove' : 'block';
+      if (pt && !S[ACT[kind].tpl] && currentProfile() === String(pt.username).toLowerCase() && Date.now() - pt.at < 3600e3) {
+        h.innerHTML = kind === 'remove'
+          ? '<b>Lernschritt 3:</b> Entferne jetzt <b>@' + esc(pt.username) + '</b> als Follower – oben rechts im Profil <b>„…“ → Follower entfernen</b> → bestätigen.'
+          : '<b>Lernschritt 2:</b> Blockiere jetzt <b>@' + esc(pt.username) + '</b> – oben rechts im Profil <b>„…“ → Blockieren</b> → bestätigen.';
         h.hidden = false;
       } else if (!this._hintT) h.hidden = true;
     },
@@ -1914,7 +1973,7 @@
       else state = S.queue.length ? 'gestoppt' : 'leer';
       this.q('.queue').innerHTML =
         '<div><b>Warteschlange:</b> ' + S.queue.length + ' · heute ' + S.stats.count + '/' + st.dailyLimit +
-        ' blockiert · insgesamt ' + Object.keys(S.blocked).length + '</div>' +
+        ' erledigt · insgesamt ' + Object.keys(S.blocked).length + ' blockiert' + (Object.keys(S.removed).length ? ', ' + Object.keys(S.removed).length + ' entfernt' : '') + '</div>' +
         '<div class="muted">Status: ' + state + (eta ? ' · Rest ' + eta : '') + '</div>' +
         '<div>' +
         (S.running
@@ -1938,9 +1997,10 @@
         const lvl = sc.s >= 80 && sc.s >= th ? 'top' : sc.s >= th ? 'hi' : sc.s >= th - 20 ? 'mid' : 'lo';
         let act;
         if (S.blocked[id]) act = '<span class="tag ok">blockiert</span>';
+        else if (S.removed[id]) act = '<span class="tag ok">entfernt</span>';
         else if (S.whitelist.has(id)) act = '<span class="tag">echt</span><button class="link" data-unwl="' + esc(id) + '" title="rückgängig">↺</button>';
-        else if (qset.has(id)) act = '<span class="tag q">wartet</span><button class="link" data-unq="' + esc(id) + '" title="aus Warteschlange">✕</button>';
-        else act = '<button class="sm danger" data-block="' + esc(id) + '">Blocken</button><button class="sm" data-wl="' + esc(id) + '">Echt</button>';
+        else if (qset.has(id)) act = '<span class="tag q">wartet' + (S.queueAct[id] === 'remove' ? ' · entfernen' : '') + '</span><button class="link" data-unq="' + esc(id) + '" title="aus Warteschlange">✕</button>';
+        else act = '<button class="sm danger" data-block="' + esc(id) + '">Blocken</button><button class="sm" data-remove="' + esc(id) + '" title="Nur als Follower entfernen – kann dir wieder folgen"' + (S.removeTpl ? '' : ' style="opacity:.55"') + '>Entfernen</button><button class="sm" data-wl="' + esc(id) + '">Echt</button>';
         const canSel = !isDone(id) && !qset.has(id);
         return '<tr class="' + (u.gone ? 'gone' : '') + '">' +
           '<td class="cb">' + (canSel ? '<input type="checkbox" data-sel="' + esc(id) + '"' + (S.selected.has(id) ? ' checked' : '') + '>' : '') + '</td>' +
@@ -2004,7 +2064,7 @@
       tokens: { fb_dtsg: !!S.tokens.fb_dtsg, lsd: !!S.tokens.lsd, jazoest: !!S.tokens.jazoest },
       users: Object.keys(S.users).length, blocked: Object.keys(S.blocked).length, queue: S.queue.length,
       lastScan: S.lastScan, scanBatch: S.settings.scanBatch, hasScanCursor: !!S.scanCursor,
-      followerTpl: sanitizeTpl(S.followerTpl), blockTpl: sanitizeTpl(S.blockTpl),
+      followerTpl: sanitizeTpl(S.followerTpl), blockTpl: sanitizeTpl(S.blockTpl), removeTpl: sanitizeTpl(S.removeTpl),
       captured: S.captured.map((c) => ({ m: c.method, s: c.status, path: shortUrl(c.url), f: c.friendly })),
       log: S.log.slice(-30).map((l) => l.l + ': ' + l.m),
     };
@@ -2040,7 +2100,7 @@
 
   W.__TBC__ = {
     version: VERSION, state: S, score, extractPage, normUser, makeTemplate, findTarget, fillTarget, classify,
-    buildFollowerReq, handleFollowerResponse, handleBlockRequest, scan, runQueue, enqueue,
+    buildFollowerReq, handleFollowerResponse, handleBlockRequest, handleActionRequest, scan, runQueue, enqueue,
     checkProfiles, parseProfileHtml, nameSchema,
   };
 })();

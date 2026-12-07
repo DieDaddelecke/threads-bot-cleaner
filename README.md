@@ -10,7 +10,7 @@ Tampermonkey-Userscript, das Bot-Follower auf [Threads](https://www.threads.com)
 
 - **Follower scannen** – lädt deine Follower in Blöcken (zuerst die neuesten 1000)
 - **Profile prüfen** – Beiträge, Follower, Bio, Links, verknüpftes Instagram; daraus ein **Bot-Score 0–100** mit nachvollziehbaren Gründen
-- **Blocken per Klick oder Bulk** – Zeilen anklicken, **Shift + Klick** für ganze Bereiche
+- **Blocken oder nur als Follower entfernen** – per Klick oder Bulk, **Shift + Klick** für ganze Bereiche
 - **Gedrosselte Warteschlange** – zufällige Pausen, Tageslimit, **Ruhezeiten** und **Kaffeepausen**, automatischer Stopp, wenn Meta bremst
 - **Einstellungen (⚙)** – Tempo-Voreinstellungen, Gewichtung pro Merkmal, eigene Spam- und Schutz-Wörter, Schutzregeln
 - **Autopilot & täglicher Check** – optional, eindeutige Bots automatisch einreihen
@@ -95,6 +95,8 @@ Häufige Ursachen:
 ### 4. Aufräumen
 
 Beide Schritte haben jetzt ein ✓. Klicke Zeilen in der Liste an (**Shift + Klick** wählt einen ganzen Bereich) und dann **„Ausgewählte blockieren“** – oder einzelne Konten direkt mit **„Blocken“**. Echte Konten markierst du mit **„Echt“**, dann tauchen sie nie wieder auf.
+
+**Lieber nicht blockieren?** Mit **„Entfernen“** bzw. **„Ausgewählte entfernen“** werden Konten nur als Follower entfernt – sie können dir später wieder folgen. Dafür einmal den optionalen **Lernschritt 3** ausführen: „Testkonto öffnen“ → im Profil **„…“ → Follower entfernen** → bestätigen.
 
 <img src="docs/anleitung/6-aufraeumen.png" alt="Panel mit Auswahl" width="100%">
 

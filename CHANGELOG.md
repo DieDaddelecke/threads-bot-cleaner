@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0
+- Neu: Konten nur **als Follower entfernen** statt blockieren – Button „Entfernen“ pro Zeile und „Ausgewählte entfernen“. Dafür optionaler Lernschritt 3 (mit Testkonto-Button und Anfrage-Auswahl wie bei Schritt 2).
+- Warteschlange führt beide Aktionen aus (Tempo, Tageslimit und Pausen gelten gemeinsam); Statistik zeigt blockiert und entfernt getrennt.
+- Autopilot unverändert (blockt).
+
 ## 0.13.0
 - Lernschritt 2 klarer: Hinweis „im Browser, nicht in der App“ und Button „Testkonto öffnen“, der einen eindeutigen Bot aus der Liste direkt öffnet. Auf dessen Profil erklärt ein Hinweis, was zu tun ist.
 - Wird ein Block erkannt, aber nicht gelernt, steht der Grund direkt bei Schritt 2.
