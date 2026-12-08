@@ -340,7 +340,7 @@
 
   /* ------------------------------------------------------ Wellen (Beta) */
 
-  const FOLLOW_TXT = /follow|folgt|suit|abonn|segu|volg/i;
+  const FOLLOW_TXT = /follow|folgt|folgen|suit|abonn|segu|volg/i;
   function isActivityReq(req, fname) {
     if (/Badge|PostCounts|TeenWarning|LikeMutation|Promotion|LiveChat|ProfileCompletion/i.test(fname)) return false;
     return /activity|notif|inbox|newsfeed/i.test(fname + ' ' + req.url) || /^\/activity/.test(location.pathname);
