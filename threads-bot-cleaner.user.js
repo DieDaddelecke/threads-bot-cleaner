@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.15.0-wellen.3
+// @version      0.15.0-wellen.4
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.15.0-wellen.3';
+  const VERSION = '0.15.0-wellen.4';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -86,6 +86,7 @@
     followerTpl: store.get('followerTpl', null),
     blockTpl: store.get('blockTpl', null),
     users: store.get('users', {}),
+    followNames: store.get('followNames', {}),
     followTimes: store.get('followTimes', {}), // id → Zeitpunkt (ms), aus „Aktivität → Follows“
     actStats: store.get('actStats', { reqs: 0, events: 0, last: 0, sample: null }),
     waveFilter: null, waveKey: 0,
@@ -397,7 +398,7 @@
     const sm = S.actStats.samples || (S.actStats.samples = {});
     if (first && !sm[k] && Object.keys(sm).length < 6) sm[k] = skeleton(first);
     persist('actStats');
-    if (n) persist('followTimes');
+    if (n) persist('followTimes', 'followNames');
     UI.dirty('waves');
   }
   function recordFollows(evs) {
@@ -407,9 +408,10 @@
       if (self && String(x.username).toLowerCase() === self) continue;
       const id = String(x.pk || x.pk_id || x.id);
       const key = S.users[id] ? id : x.username ? Object.keys(S.users).find((k) => S.users[k].username === x.username) : null;
-      if (!key) continue; // nur bekannte Follower
-      if (!S.followTimes[key]) n++;
-      if (!S.followTimes[key] || ev.ts < S.followTimes[key]) S.followTimes[key] = ev.ts;
+      const k2 = key || id; // unbekannte Konten auch merken – passen nach dem nächsten Scan
+      if (!key && /^\d+$/.test(id)) { S.followNames[id] = x.username || S.followNames[id] || ''; } else if (!key) continue;
+      if (!S.followTimes[k2]) n++;
+      if (!S.followTimes[k2] || ev.ts < S.followTimes[k2]) S.followTimes[k2] = ev.ts;
     }
     S.actStats.events += n;
     return n;
@@ -430,7 +432,7 @@
       n += recordFollows(ev);
     });
     persist('actStats');
-    if (n) { persist('followTimes', 'actStats'); UI.dirty('waves'); }
+    if (n) { persist('followTimes', 'followNames', 'actStats'); UI.dirty('waves'); }
   }
   // Nur Struktur (Schlüssel und Typen), keine Werte – für die Diagnose
   function skeleton(o, d) {
@@ -444,16 +446,17 @@
   }
   function computeWaves() {
     const gap = (S.settings.waveGap || 15) * 60e3, min = S.settings.waveMin || 5;
-    const arr = Object.entries(S.followTimes).filter(([id]) => S.users[id]).sort((a, b) => a[1] - b[1]);
+    const arr = Object.entries(S.followTimes).sort((a, b) => a[1] - b[1]);
     const waves = []; let cur = [];
     const flush = () => { if (cur.length >= min) waves.push({ ids: cur.map((x) => x[0]), from: cur[0][1], to: cur[cur.length - 1][1] }); cur = []; };
     for (const e of arr) { if (cur.length && e[1] - cur[cur.length - 1][1] > gap) flush(); cur.push(e); }
     flush();
     for (const w of waves) {
-      const sc = w.ids.map((id) => score(S.users[id]).s);
-      w.avg = Math.round(sc.reduce((a, b) => a + b, 0) / sc.length);
+      w.inList = w.ids.filter((id) => S.users[id]).length;
+      const sc = w.ids.filter((id) => S.users[id]).map((id) => score(S.users[id]).s);
+      w.avg = sc.length ? Math.round(sc.reduce((a, b) => a + b, 0) / sc.length) : null;
       w.sus = sc.filter((x) => x >= S.settings.threshold).length;
-      w.done = w.ids.filter(isDone).length;
+      w.done = w.ids.filter((id) => S.users[id] && isDone(id)).length;
     }
     return waves.reverse();
   }
@@ -1717,7 +1720,7 @@
         if (d.wave != null || d.wavesel != null) {
           const w = (this.wavesCache || [])[Number(d.wave != null ? d.wave : d.wavesel)]; if (!w) return;
           if (d.wave != null) { S.waveFilter = new Set(w.ids); S.waveKey = w.from; try { this.q('.tablewrap').scrollIntoView({ block: 'start' }); } catch (e) {} }
-          else { for (const id of w.ids) if (!isDone(id)) S.selected.add(id); log('Welle ' + fmtTime(w.from) + ': ' + w.ids.filter((id) => !isDone(id)).length + ' Konten ausgewählt.'); }
+          else { for (const id of w.ids) if (S.users[id] && !isDone(id)) S.selected.add(id); log('Welle ' + fmtTime(w.from) + ': ' + w.ids.filter((id) => S.users[id] && !isDone(id)).length + ' Konten ausgewählt.'); }
           this.dirty('table', 'waves'); return;
         }
         if (d.block) { enqueue([d.block], true); startQueue(); return; }
@@ -2135,19 +2138,21 @@
 
     renderWaves() {
       const el = this.q('.waves'); if (!el) return;
+      const allT = Object.keys(S.followTimes).length;
       const known = Object.keys(S.followTimes).filter((id) => S.users[id]).length;
       const st = S.actStats;
       let h = '<p class="muted">Zeigt, welche Follower kurz hintereinander gekommen sind. Öffne dafür auf threads.com die <b>Aktivität</b> (Herz-Symbol), wähle <b>„Follows“</b> und scrolle nach unten. Das Tool liest die Zeitpunkte mit.</p>' +
-        '<p class="muted">Zeitpunkte bekannt: <b>' + known + '</b> von ' + Object.keys(S.users).length + ' Followern' +
+        '<p class="muted">Folge-Zeitpunkte erkannt: <b>' + allT + '</b>, davon <b>' + known + '</b> in deiner gescannten Liste (' + Object.keys(S.users).length + ' Follower)' +
         (st.reqs ? ' · ' + st.reqs + ' Aktivitäts-Abrufe gelesen' : '') + '</p>';
-      if (st.reqs >= 3 && !known) h += '<p class="warnbox">Aktivität wurde gelesen, aber es wurden keine Folge-Zeitpunkte erkannt. Bitte unter „Diagnose“ die Info kopieren und melden.</p>';
-      const waves = known ? computeWaves() : [];
-      if (known && !waves.length) h += '<p class="muted">Noch keine Welle (mind. ' + S.settings.waveMin + ' Konten mit höchstens ' + S.settings.waveGap + ' Min. Abstand).</p>';
+      if (allT > known + 20) h += '<p class="muted">Für die übrigen Konten fehlen Score und Auswahl – erst „Follower scannen“, dann werden sie zugeordnet.</p>';
+      if (st.reqs >= 3 && !allT) h += '<p class="warnbox">Aktivität wurde gelesen, aber es wurden keine Folge-Zeitpunkte erkannt. Bitte unter „Diagnose“ die Info kopieren und melden.</p>';
+      const waves = allT ? computeWaves() : [];
+      if (allT && !waves.length) h += '<p class="muted">Noch keine Welle (mind. ' + S.settings.waveMin + ' Konten mit höchstens ' + S.settings.waveGap + ' Min. Abstand).</p>';
       if (waves.length) {
         h += '<table class="wv"><thead><tr><th>Zeitraum</th><th>Konten</th><th>Ø Score</th><th>verdächtig</th><th></th></tr></thead><tbody>' +
           waves.slice(0, 30).map((w, i) => '<tr' + (S.waveKey === w.from ? ' class="on"' : '') + '><td>' + fmtTime(w.from) +
-            (w.to - w.from > 60e3 ? '–' + new Date(w.to).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '') + '</td><td>' + w.ids.length +
-            (w.done ? ' <span class="muted">(' + w.done + ' erledigt)</span>' : '') + '</td><td>' + w.avg + '</td><td>' + w.sus + '</td>' +
+            (w.to - w.from > 60e3 ? '–' + new Date(w.to).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '') + '</td><td>' + w.ids.length + (w.inList < w.ids.length ? ' <span class="muted">(' + w.inList + ' in Liste)</span>' : '') +
+            (w.done ? ' <span class="muted">(' + w.done + ' erledigt)</span>' : '') + '</td><td>' + (w.avg == null ? '–' : w.avg) + '</td><td>' + w.sus + '</td>' +
             '<td><button class="link" data-wave="' + i + '">anzeigen</button> <button class="link" data-wavesel="' + i + '">auswählen</button></td></tr>').join('') + '</tbody></table>';
       }
       if (S.waveFilter) h += '<p><button data-act="wavesoff">Wellen-Filter aufheben</button></p>';
@@ -2267,7 +2272,7 @@
       users: Object.keys(S.users).length, blocked: Object.keys(S.blocked).length, queue: S.queue.length,
       lastScan: S.lastScan, scanBatch: S.settings.scanBatch, hasScanCursor: !!S.scanCursor,
       followerTpl: sanitizeTpl(S.followerTpl), blockTpl: sanitizeTpl(S.blockTpl), removeTpl: sanitizeTpl(S.removeTpl),
-      waves: { known: Object.keys(S.followTimes).length, reqs: S.actStats.reqs, events: S.actStats.events, lastName: S.actStats.lastName, byName: S.actStats.byName, htmlFollows: S.actStats.htmlFollows, samples: S.actStats.samples, htmlSample: S.actStats.htmlSample },
+      waves: { known: Object.keys(S.followTimes).filter((id) => S.users[id]).length, all: Object.keys(S.followTimes).length, reqs: S.actStats.reqs, events: S.actStats.events, lastName: S.actStats.lastName, byName: S.actStats.byName, htmlFollows: S.actStats.htmlFollows, samples: S.actStats.samples, htmlSample: S.actStats.htmlSample },
       captured: S.captured.map((c) => ({ m: c.method, s: c.status, path: shortUrl(c.url), f: c.friendly })),
       log: S.log.slice(-30).map((l) => l.l + ': ' + l.m),
     };
