@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.15.0-wellen.2
+// @version      0.15.0-wellen.3
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.15.0-wellen.2';
+  const VERSION = '0.15.0-wellen.3';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -340,7 +340,7 @@
 
   /* ------------------------------------------------------ Wellen (Beta) */
 
-  const FOLLOW_TXT = /follow|folgt|suit|segu|volg/i;
+  const FOLLOW_TXT = /follow|folgt|suit|abonn|segu|volg/i;
   function isActivityReq(req, fname) {
     if (/Badge|PostCounts|TeenWarning|LikeMutation|Promotion|LiveChat|ProfileCompletion/i.test(fname)) return false;
     return /activity|notif|inbox|newsfeed/i.test(fname + ' ' + req.url) || /^\/activity/.test(location.pathname);
@@ -368,9 +368,12 @@
           if (typeof v === 'string' && v.length < 400 && FOLLOW_TXT.test(v) && !/request|anfrage|demande/i.test(v)) isFollow = true;
         }
         if (typeof x.username === 'string' && (x.pk || x.id || x.pk_id)) { users.push(x); return false; }
+        // Instagram-artiges Format: args.profile_id / profile_name, Links vom Typ „user“
+        if (x.profile_id && (x.profile_name || x.profile_username)) users.push({ pk: String(x.profile_id), username: String(x.profile_name || x.profile_username) });
+        if (x.type === 'user' && x.id && /^\d+$/.test(String(x.id))) users.push({ pk: String(x.id), username: x.username || '' });
         return true;
       }, 3000);
-      if (isFollow && users.length) { out.push({ ts, users }); return false; }
+      if (isFollow && users.length) { const seen = new Set(); out.push({ ts, users: users.filter((u) => !seen.has(u.pk) && seen.add(u.pk)) }); return false; }
       return true;
     });
     return out;
@@ -401,9 +404,9 @@
     const self = ((S.followerTpl && S.followerTpl.profile) || '').toLowerCase();
     let n = 0;
     for (const ev of evs) for (const x of ev.users) {
-      if (String(x.username).toLowerCase() === self) continue;
+      if (self && String(x.username).toLowerCase() === self) continue;
       const id = String(x.pk || x.pk_id || x.id);
-      const key = S.users[id] ? id : Object.keys(S.users).find((k) => S.users[k].username === x.username);
+      const key = S.users[id] ? id : x.username ? Object.keys(S.users).find((k) => S.users[k].username === x.username) : null;
       if (!key) continue; // nur bekannte Follower
       if (!S.followTimes[key]) n++;
       if (!S.followTimes[key] || ev.ts < S.followTimes[key]) S.followTimes[key] = ev.ts;
