@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.0
+- Neues Merkmal „keine Antworten“ (+10, einstellbar): Öffentliche Konten ohne Posts werden zusätzlich im Antworten-Tab geprüft. Wer kommentiert, bekommt keinen Malus.
+
 ## 0.14.2
 - „Entfernen“ hat eine eigene Farbe (Orange) und zeigt die Anzahl ausgewählter Konten.
 - Neue Option unter der Warteschlange: „Tageslimit heute ignorieren“ (gilt bis Mitternacht, hebt eine laufende Tageslimit-Pause auf).

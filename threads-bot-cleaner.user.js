@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.14.2
+// @version      0.15.0
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.14.2';
+  const VERSION = '0.15.0';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -44,7 +44,7 @@
   const SPAM_RE = /(crypto|bitcoin|\bbtc\b|forex|trading|investor|onlyfans|giveaway|airdrop|\bnft\b|sugar ?(daddy|mommy|baby)|dm me|whatsapp|telegram|cash ?app|💰|📈|🔞)/i;
   // Gewichte der Merkmale (Punkte) – vom Nutzer anpassbar
   const WEIGHTS = {
-    noPic: [30, 'kein Profilbild'], noPosts: [25, 'keine Beiträge'], followers0: [20, '0 Follower'], followersFew: [12, 'unter 5 Follower'],
+    noPic: [30, 'kein Profilbild'], noPosts: [25, 'keine Beiträge'], noReplies: [10, 'keine Antworten (bei 0 Posts)'], followers0: [20, '0 Follower'], followersFew: [12, 'unter 5 Follower'],
     digitsEnd: [20, 'Ziffern am Namensende'], digitsMany: [12, 'viele Ziffern im Namen'], digitsStart: [10, 'Ziffern am Namensanfang'],
     randomName: [12, 'Zufallsname'], noName: [8, 'kein Anzeigename'], nameSchema: [10, 'Schema Vorname.Nachname'],
     followsMany: [15, 'folgt vielen, kaum Follower'], bioEmpty: [10, 'leere Bio ohne Links'], noIg: [10, 'kein Instagram (öffentlich)'],
@@ -638,6 +638,7 @@
     if (!u.name) add('noName', 'kein Name');
     else if (nameSchema(u)) add('nameSchema', 'Vorname.Nachname');
     if (u.posts === 0) add('noPosts', 'keine Posts');
+    if (u.posts === 0 && u.replies === 0) add('noReplies', 'keine Antworten');
     if (u.followers != null) {
       if (u.followers === 0) add('followers0', '0 Follower');
       else if (u.followers < 5) add('followersFew', '<5 Follower');
@@ -700,6 +701,30 @@
     return { user, posts, lastPost, hidden, ig };
   }
 
+  // Antworten-Tab (/@name/replies): zählt Einträge der ersten Seite. null = nicht erkennbar.
+  function parseRepliesHtml(html) {
+    const re = /<script type="application\/json"[^>]*>([\s\S]*?)<\/script>/g;
+    let m; let n = null;
+    while ((m = re.exec(html))) {
+      const txt = m[1];
+      if (!txt.includes('mediaData') || txt.includes('ProfileThreadsTab')) continue;
+      const j = safeJSON(txt);
+      if (!j) continue;
+      walk(j, (o) => { if (o.mediaData && Array.isArray(o.mediaData.edges)) n = (n || 0) + o.mediaData.edges.length; return true; });
+    }
+    return n;
+  }
+
+  async function fetchReplies(username) {
+    try {
+      const res = await origFetch('/@' + encodeURIComponent(username) + '/replies', {
+        credentials: 'include', headers: { accept: 'text/html,application/xhtml+xml' },
+      });
+      if (!res.ok) return null;
+      return parseRepliesHtml(await res.text());
+    } catch (e) { return null; }
+  }
+
   async function fetchProfile(username) {
     const res = await origFetch('/@' + encodeURIComponent(username), {
       credentials: 'include', headers: { accept: 'text/html,application/xhtml+xml' },
@@ -749,6 +774,7 @@
       if (r.posts !== null) u.posts = r.posts;
       u.postsHidden = !!r.hidden && r.posts === null;
       if (r.lastPost) u.lastPost = r.lastPost;
+      if (typeof r.replies === 'number') u.replies = r.replies;
       if (r.ig !== null && r.ig !== undefined) u.ig = r.ig; // '' = kein Instagram verknüpft
       u.checkedAt = Date.now();
       u.checkFail = 0;
@@ -766,6 +792,11 @@
           ids.unshift(id); // später nochmal
           if (Date.now() >= pauseUntil) { pauseUntil = Date.now() + 10 * 60e3; log('Meta bremst beim Profil-Prüfen – 10 Min. Pause, danach geht es weiter.', 'warn'); }
           continue;
+        }
+        // Nur bei öffentlichen Konten ohne Posts lohnt der zweite Abruf
+        if (r.user && r.posts === 0 && !r.user.text_post_app_is_private && !r.user.is_private) {
+          await sleep(rand(0.4, 0.9) * 1000);
+          r.replies = await fetchReplies(u.username);
         }
         handle(u, r);
         done++;

@@ -78,6 +78,7 @@ Hilft nichts, kopiere unter Panel → Diagnose die **Diagnose-Info** und melde s
 |---|---|
 | kein Profilbild | +30 |
 | keine Beiträge | +25 |
+| zusätzlich keine Antworten (nur öffentliche Konten ohne Posts) | +10 |
 | Ziffern am Ende / Anfang des Namens | +20 / +10 |
 | 0 Follower / unter 5 | +20 / +12 |
 | Spam-Begriffe | +20 |
