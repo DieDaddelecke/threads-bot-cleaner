@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.15.0-wellen.1
+// @version      0.15.0-wellen.2
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.15.0-wellen.1';
+  const VERSION = '0.15.0-wellen.2';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -342,6 +342,7 @@
 
   const FOLLOW_TXT = /follow|folgt|suit|segu|volg/i;
   function isActivityReq(req, fname) {
+    if (/Badge|PostCounts|TeenWarning|LikeMutation|Promotion|LiveChat|ProfileCompletion/i.test(fname)) return false;
     return /activity|notif|inbox|newsfeed/i.test(fname + ' ' + req.url) || /^\/activity/.test(location.pathname);
   }
   function toMs(v) {
@@ -376,15 +377,22 @@
   }
   function handleActivity(text, fname) {
     if (!text) return;
-    let n = 0; let first = null;
+    let n = 0; let found = 0; let first = null;
     for (const part of String(text).split(/\n(?=\{)/)) {
       const j = safeJSON(part.replace(/^for \(;;\);/, ''));
       if (!j) continue;
       if (!first) first = j;
-      n += recordFollows(extractFollows(j));
+      const ev = extractFollows(j);
+      found += ev.reduce((a, e) => a + e.users.length, 0);
+      n += recordFollows(ev);
     }
     S.actStats.reqs++; S.actStats.last = Date.now(); S.actStats.lastName = fname || '';
-    if (!S.actStats.events && first) S.actStats.sample = skeleton(first);
+    const by = S.actStats.byName || (S.actStats.byName = {});
+    const k = (fname || 'ohne Name').slice(0, 80);
+    const b = by[k] || (by[k] = { reqs: 0, follows: 0, neu: 0, page: '' });
+    b.reqs++; b.follows += found; b.neu += n; b.page = location.pathname.split('/')[1] || '/';
+    const sm = S.actStats.samples || (S.actStats.samples = {});
+    if (first && !sm[k] && Object.keys(sm).length < 6) sm[k] = skeleton(first);
     persist('actStats');
     if (n) persist('followTimes');
     UI.dirty('waves');
@@ -412,8 +420,13 @@
     document.querySelectorAll('script[type="application/json"]').forEach((el) => {
       const t = el.textContent || '';
       if (t.length < 200 || !FOLLOW_TXT.test(t)) return;
-      const j = safeJSON(t); if (j) n += recordFollows(extractFollows(j));
+      const j = safeJSON(t); if (!j) return;
+      const ev = extractFollows(j);
+      S.actStats.htmlFollows = (S.actStats.htmlFollows || 0) + ev.reduce((a, e) => a + e.users.length, 0);
+      if (!S.actStats.htmlSample && ev.length) S.actStats.htmlSample = skeleton(j);
+      n += recordFollows(ev);
     });
+    persist('actStats');
     if (n) { persist('followTimes', 'actStats'); UI.dirty('waves'); }
   }
   // Nur Struktur (Schlüssel und Typen), keine Werte – für die Diagnose
@@ -2251,7 +2264,7 @@
       users: Object.keys(S.users).length, blocked: Object.keys(S.blocked).length, queue: S.queue.length,
       lastScan: S.lastScan, scanBatch: S.settings.scanBatch, hasScanCursor: !!S.scanCursor,
       followerTpl: sanitizeTpl(S.followerTpl), blockTpl: sanitizeTpl(S.blockTpl), removeTpl: sanitizeTpl(S.removeTpl),
-      waves: { known: Object.keys(S.followTimes).length, reqs: S.actStats.reqs, events: S.actStats.events, lastName: S.actStats.lastName, sample: S.actStats.sample },
+      waves: { known: Object.keys(S.followTimes).length, reqs: S.actStats.reqs, events: S.actStats.events, lastName: S.actStats.lastName, byName: S.actStats.byName, htmlFollows: S.actStats.htmlFollows, samples: S.actStats.samples, htmlSample: S.actStats.htmlSample },
       captured: S.captured.map((c) => ({ m: c.method, s: c.status, path: shortUrl(c.url), f: c.friendly })),
       log: S.log.slice(-30).map((l) => l.l + ': ' + l.m),
     };
