@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.15.0-wellen.4
+// @version      0.15.0-wellen.5
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.15.0-wellen.4';
+  const VERSION = '0.15.0-wellen.5';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -88,7 +88,7 @@
     users: store.get('users', {}),
     followNames: store.get('followNames', {}),
     followTimes: store.get('followTimes', {}), // id → Zeitpunkt (ms), aus „Aktivität → Follows“
-    actStats: store.get('actStats', { reqs: 0, events: 0, last: 0, sample: null }),
+    actStats: (() => { const a = store.get('actStats', { reqs: 0, events: 0, last: 0 }); if (a.v !== 5) { delete a.samples; delete a.sample; delete a.htmlFollows; a.byName = {}; a.v = 5; } return a; })(),
     waveFilter: null, waveKey: 0,
     whitelist: new Set(store.get('whitelist', [])),
     blocked: store.get('blocked', {}),
@@ -362,11 +362,11 @@
       let ts = 0;
       for (const k of TS_KEYS) if (k in o) { ts = toMs(o[k]); if (ts) break; }
       if (!ts) return true;
-      let isFollow = false; const users = [];
+      let isFollow = false; const users = []; let txt = '';
       walk(o, (x) => {
         if (Array.isArray(x)) return true;
         for (const [k, v] of Object.entries(x)) {
-          if (typeof v === 'string' && v.length < 400 && FOLLOW_TXT.test(v) && !/request|anfrage|demande/i.test(v)) isFollow = true;
+          if (typeof v === 'string' && v.length < 400 && FOLLOW_TXT.test(v) && !/request|anfrage|demande/i.test(v)) { isFollow = true; if (!txt) txt = v; }
         }
         if (typeof x.username === 'string' && (x.pk || x.id || x.pk_id)) { users.push(x); return false; }
         // Instagram-artiges Format: args.profile_id / profile_name, Links vom Typ „user“
@@ -374,7 +374,7 @@
         if (x.type === 'user' && x.id && /^\d+$/.test(String(x.id))) users.push({ pk: String(x.id), username: x.username || '' });
         return true;
       }, 3000);
-      if (isFollow && users.length) { const seen = new Set(); out.push({ ts, users: users.filter((u) => !seen.has(u.pk) && seen.add(u.pk)) }); return false; }
+      if (isFollow && users.length) { const seen = new Set(); const nums = (txt.match(/\d+/g) || []).map(Number).filter((x) => x < 100000); out.push({ ts, users: users.filter((u) => !seen.has(u.pk) && seen.add(u.pk)), nums }); return false; }
       return true;
     });
     return out;
@@ -396,7 +396,7 @@
     const b = by[k] || (by[k] = { reqs: 0, follows: 0, neu: 0, page: '' });
     b.reqs++; b.follows += found; b.neu += n; b.page = location.pathname.split('/')[1] || '/';
     const sm = S.actStats.samples || (S.actStats.samples = {});
-    if (first && !sm[k] && Object.keys(sm).length < 6) sm[k] = skeleton(first);
+    if (first && !sm[k] && /Activity/i.test(k) && Object.keys(sm).length < 4) sm[k] = skeleton(first);
     persist('actStats');
     if (n) persist('followTimes', 'followNames');
     UI.dirty('waves');
@@ -404,6 +404,17 @@
   function recordFollows(evs) {
     const self = ((S.followerTpl && S.followerTpl.profile) || '').toLowerCase();
     let n = 0;
+    const es = S.actStats.evStats || (S.actStats.evStats = {});
+    for (const ev of evs) {
+      const key = ev.ts + ':' + ev.users.length;
+      if (!S._seenEv) S._seenEv = new Set();
+      if (!S._seenEv.has(key)) {
+        S._seenEv.add(key);
+        es.events = (es.events || 0) + 1;
+        const b = 'u' + Math.min(ev.users.length, 5); es[b] = (es[b] || 0) + 1;
+        if (ev.nums && ev.nums.length) { es.withNum = (es.withNum || 0) + 1; es.numSum = (es.numSum || 0) + Math.max(...ev.nums); es.numMax = Math.max(es.numMax || 0, ...ev.nums); }
+      }
+    }
     for (const ev of evs) for (const x of ev.users) {
       if (self && String(x.username).toLowerCase() === self) continue;
       const id = String(x.pk || x.pk_id || x.id);
@@ -425,6 +436,9 @@
     document.querySelectorAll('script[type="application/json"]').forEach((el) => {
       const t = el.textContent || '';
       if (t.length < 200 || !FOLLOW_TXT.test(t)) return;
+      const hk = t.length + ':' + t.slice(0, 60);
+      if (!S._htmlSeen) S._htmlSeen = new Set();
+      if (S._htmlSeen.has(hk)) return; S._htmlSeen.add(hk);
       const j = safeJSON(t); if (!j) return;
       const ev = extractFollows(j);
       S.actStats.htmlFollows = (S.actStats.htmlFollows || 0) + ev.reduce((a, e) => a + e.users.length, 0);
@@ -2272,7 +2286,7 @@
       users: Object.keys(S.users).length, blocked: Object.keys(S.blocked).length, queue: S.queue.length,
       lastScan: S.lastScan, scanBatch: S.settings.scanBatch, hasScanCursor: !!S.scanCursor,
       followerTpl: sanitizeTpl(S.followerTpl), blockTpl: sanitizeTpl(S.blockTpl), removeTpl: sanitizeTpl(S.removeTpl),
-      waves: { known: Object.keys(S.followTimes).filter((id) => S.users[id]).length, all: Object.keys(S.followTimes).length, reqs: S.actStats.reqs, events: S.actStats.events, lastName: S.actStats.lastName, byName: S.actStats.byName, htmlFollows: S.actStats.htmlFollows, samples: S.actStats.samples, htmlSample: S.actStats.htmlSample },
+      waves: { evStats: S.actStats.evStats, known: Object.keys(S.followTimes).filter((id) => S.users[id]).length, all: Object.keys(S.followTimes).length, reqs: S.actStats.reqs, events: S.actStats.events, lastName: S.actStats.lastName, byName: S.actStats.byName, htmlFollows: S.actStats.htmlFollows, samples: S.actStats.samples, htmlSample: S.actStats.htmlSample },
       captured: S.captured.map((c) => ({ m: c.method, s: c.status, path: shortUrl(c.url), f: c.friendly })),
       log: S.log.slice(-30).map((l) => l.l + ': ' + l.m),
     };
