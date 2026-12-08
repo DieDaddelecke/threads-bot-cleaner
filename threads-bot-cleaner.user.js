@@ -1,13 +1,13 @@
 // ==UserScript==
-// @name         Threads Bot-Cleaner
+// @name         Threads Bot-Cleaner (Beta: Wellen)
 // @namespace    https://github.com/DieDaddelecke/threads-bot-cleaner
 // @author       DieDaddelecke
 // @homepageURL  https://github.com/DieDaddelecke/threads-bot-cleaner
 // @supportURL   https://github.com/DieDaddelecke/threads-bot-cleaner/issues
-// @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
-// @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
+// @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
+// @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/feature/wellen/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.15.0
+// @version      0.15.0-wellen.1
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.15.0';
+  const VERSION = '0.15.0-wellen.1';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -62,7 +62,7 @@
     streng: { label: 'Streng', threshold: 40, scale: 1.15 },
   };
   const DEFAULTS = {
-    threshold: 50, minDelay: 20, maxDelay: 40, dailyLimit: 150, autoResume: true, autoCheck: true, checkParallel: 2, checkDelay: 1,
+    waveGap: 15, waveMin: 5, threshold: 50, minDelay: 20, maxDelay: 40, dailyLimit: 150, autoResume: true, autoCheck: true, checkParallel: 2, checkDelay: 1,
     skipClear: true, scanBatch: 1000, checkLimit: 300,
     strict: 'ausgewogen', weights: Object.assign({}, DEFAULT_W), spamWords: '', protectWords: '',
     protectIg: false, protectPrivate: false, protectFollowersOn: false, protectFollowers: 100,
@@ -86,6 +86,9 @@
     followerTpl: store.get('followerTpl', null),
     blockTpl: store.get('blockTpl', null),
     users: store.get('users', {}),
+    followTimes: store.get('followTimes', {}), // id → Zeitpunkt (ms), aus „Aktivität → Follows“
+    actStats: store.get('actStats', { reqs: 0, events: 0, last: 0, sample: null }),
+    waveFilter: null, waveKey: 0,
     whitelist: new Set(store.get('whitelist', [])),
     blocked: store.get('blocked', {}),
     removed: store.get('removed', {}),       // als Follower entfernt
@@ -317,6 +320,7 @@
       if (isFollowerReq(req, fname)) handleFollowerResponse(req, fname, text, false);
       if (isBlockReq(req, fname)) handleActionRequest(req, fname, status, text, false, 'block');
       else if (isRemoveReq(req, fname)) handleActionRequest(req, fname, status, text, false, 'remove');
+      else if (!isFollowerReq(req, fname) && isActivityReq(req, fname)) handleActivity(text, fname);
       UI.dirty('setup', 'debug');
     } catch (e) {
       console.warn('[TBC] capture', e);
@@ -332,6 +336,110 @@
       if (l && !S.tokens.lsd) S.tokens.lsd = l[1];
       UI.dirty('setup');
     } catch (e) { /* ignore */ }
+  }
+
+  /* ------------------------------------------------------ Wellen (Beta) */
+
+  const FOLLOW_TXT = /follow|folgt|suit|segu|volg/i;
+  function isActivityReq(req, fname) {
+    return /activity|notif|inbox|newsfeed/i.test(fname + ' ' + req.url) || /^\/activity/.test(location.pathname);
+  }
+  function toMs(v) {
+    const n = typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+    if (typeof n !== 'number' || !isFinite(n)) return 0;
+    if (n > 1.4e9 && n < 2.5e9) return Math.round(n * 1000);
+    if (n > 1.4e12 && n < 2.5e12) return Math.round(n);
+    return 0;
+  }
+  const TS_KEYS = ['timestamp', 'notif_timestamp', 'created_at', 'creation_time', 'time', 'event_time', 'story_time'];
+  // Sucht in einer Antwort Benachrichtigungen vom Typ „folgt dir“ mit Zeitpunkt und Konto(s).
+  function extractFollows(j) {
+    const out = [];
+    walk(j, (o) => {
+      if (Array.isArray(o)) return true;
+      let ts = 0;
+      for (const k of TS_KEYS) if (k in o) { ts = toMs(o[k]); if (ts) break; }
+      if (!ts) return true;
+      let isFollow = false; const users = [];
+      walk(o, (x) => {
+        if (Array.isArray(x)) return true;
+        for (const [k, v] of Object.entries(x)) {
+          if (typeof v === 'string' && v.length < 400 && FOLLOW_TXT.test(v) && !/request|anfrage|demande/i.test(v)) isFollow = true;
+        }
+        if (typeof x.username === 'string' && (x.pk || x.id || x.pk_id)) { users.push(x); return false; }
+        return true;
+      }, 3000);
+      if (isFollow && users.length) { out.push({ ts, users }); return false; }
+      return true;
+    });
+    return out;
+  }
+  function handleActivity(text, fname) {
+    if (!text) return;
+    let n = 0; let first = null;
+    for (const part of String(text).split(/\n(?=\{)/)) {
+      const j = safeJSON(part.replace(/^for \(;;\);/, ''));
+      if (!j) continue;
+      if (!first) first = j;
+      n += recordFollows(extractFollows(j));
+    }
+    S.actStats.reqs++; S.actStats.last = Date.now(); S.actStats.lastName = fname || '';
+    if (!S.actStats.events && first) S.actStats.sample = skeleton(first);
+    persist('actStats');
+    if (n) persist('followTimes');
+    UI.dirty('waves');
+  }
+  function recordFollows(evs) {
+    const self = ((S.followerTpl && S.followerTpl.profile) || '').toLowerCase();
+    let n = 0;
+    for (const ev of evs) for (const x of ev.users) {
+      if (String(x.username).toLowerCase() === self) continue;
+      const id = String(x.pk || x.pk_id || x.id);
+      const key = S.users[id] ? id : Object.keys(S.users).find((k) => S.users[k].username === x.username);
+      if (!key) continue; // nur bekannte Follower
+      if (!S.followTimes[key]) n++;
+      if (!S.followTimes[key] || ev.ts < S.followTimes[key]) S.followTimes[key] = ev.ts;
+    }
+    S.actStats.events += n;
+    return n;
+  }
+  // Seite /activity: Erstdaten stecken als JSON im HTML
+  let lastActHtml = 0;
+  function scanActivityPage() {
+    if (!/^\/activity/.test(location.pathname) || Date.now() - lastActHtml < 5000) return;
+    lastActHtml = Date.now();
+    let n = 0;
+    document.querySelectorAll('script[type="application/json"]').forEach((el) => {
+      const t = el.textContent || '';
+      if (t.length < 200 || !FOLLOW_TXT.test(t)) return;
+      const j = safeJSON(t); if (j) n += recordFollows(extractFollows(j));
+    });
+    if (n) { persist('followTimes', 'actStats'); UI.dirty('waves'); }
+  }
+  // Nur Struktur (Schlüssel und Typen), keine Werte – für die Diagnose
+  function skeleton(o, d) {
+    d = d || 0;
+    if (o == null || d > 8) return null;
+    if (Array.isArray(o)) return o.length ? [skeleton(o[0], d + 1), o.length] : [];
+    if (typeof o !== 'object') return typeof o === 'string' ? (FOLLOW_TXT.test(o) && o.length < 40 && !/\s/.test(o) ? 's:' + o : 's') : typeof o;
+    const r = {}; let i = 0;
+    for (const k of Object.keys(o)) { if (i++ > 30) break; r[k] = skeleton(o[k], d + 1); }
+    return r;
+  }
+  function computeWaves() {
+    const gap = (S.settings.waveGap || 15) * 60e3, min = S.settings.waveMin || 5;
+    const arr = Object.entries(S.followTimes).filter(([id]) => S.users[id]).sort((a, b) => a[1] - b[1]);
+    const waves = []; let cur = [];
+    const flush = () => { if (cur.length >= min) waves.push({ ids: cur.map((x) => x[0]), from: cur[0][1], to: cur[cur.length - 1][1] }); cur = []; };
+    for (const e of arr) { if (cur.length && e[1] - cur[cur.length - 1][1] > gap) flush(); cur.push(e); }
+    flush();
+    for (const w of waves) {
+      const sc = w.ids.map((id) => score(S.users[id]).s);
+      w.avg = Math.round(sc.reduce((a, b) => a + b, 0) / sc.length);
+      w.sus = sc.filter((x) => x >= S.settings.threshold).length;
+      w.done = w.ids.filter(isDone).length;
+    }
+    return waves.reverse();
   }
 
   /* --------------------------------------------------------- templates */
@@ -834,9 +942,10 @@
     const rows = [];
     for (const id of Object.keys(S.users)) {
       const u = S.users[id];
+      if (S.waveFilter && !S.waveFilter.has(id)) continue;
       if (!F.showDone && (isDone(id) || u.gone)) continue;
       const sc = score(u);
-      if (F.onlySus && sc.s < th && !qset.has(id)) continue;
+      if (!S.waveFilter && F.onlySus && sc.s < th && !qset.has(id)) continue;
       if (F.onlyNew && !(u.firstSeen > S.prevScanTs)) continue;
       if (q && !(u.username.toLowerCase().includes(q) || (u.name || '').toLowerCase().includes(q))) continue;
       rows.push([u, sc]);
@@ -1342,6 +1451,9 @@
   button.primary:hover:not([disabled]) { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
   button.danger:hover:not([disabled]) { background: #8f1d17; }
+.waves table.wv { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+  .waves table.wv th, .waves table.wv td { text-align: left; padding: 6px 8px; border-bottom: .5px solid var(--line); }
+  .waves table.wv tr.on td { background: var(--sunken); }
   button.rem { background: #c2700f; color: #fff; border-color: #c2700f; }
   button.rem:hover:not([disabled]) { background: #9a5808; border-color: #9a5808; }
   .limo { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12.5px; }
@@ -1503,6 +1615,8 @@
       <div class="more"></div>
       <div class="lbl"><em>04</em> / Warteschlange</div>
       <section class="queue"></section>
+      <div class="lbl"><em>05</em> / Wellen · Beta</div>
+      <section class="waves"></section>
       <details class="logbox" open><summary>Protokoll</summary><pre class="log"></pre></details>
       <details class="debug"><summary>Diagnose</summary>
         <p class="muted">Zuletzt mitgelesene Anfragen. Falls etwas nicht automatisch erkannt wurde, kannst du es hier manuell zuordnen.</p>
@@ -1545,7 +1659,7 @@
       this.bindResize();
       this.syncInputs();
       this.dirty('all');
-      setInterval(() => { this.mount(); this.updateHint(); }, 3000);
+      setInterval(() => { this.mount(); this.updateHint(); scanActivityPage(); }, 3000);
       // Gelernt in einem anderen Tab? Übernehmen.
       W.addEventListener('storage', (e) => {
         if (e.key === NS + 'blockTpl' || e.key === NS + 'followerTpl' || e.key === NS + 'removeTpl') {
@@ -1581,9 +1695,15 @@
             return;
           }
         }
-        const b = e.target.closest('[data-act],[data-block],[data-remove],[data-wl],[data-unwl],[data-unq],[data-capf],[data-capb],[data-chk],[data-tab],[data-preset],[data-strict]');
+        const b = e.target.closest('[data-wave],[data-wavesel],[data-act],[data-block],[data-remove],[data-wl],[data-unwl],[data-unq],[data-capf],[data-capb],[data-chk],[data-tab],[data-preset],[data-strict]');
         if (!b) return;
         const d = b.dataset;
+        if (d.wave != null || d.wavesel != null) {
+          const w = (this.wavesCache || [])[Number(d.wave != null ? d.wave : d.wavesel)]; if (!w) return;
+          if (d.wave != null) { S.waveFilter = new Set(w.ids); S.waveKey = w.from; try { this.q('.tablewrap').scrollIntoView({ block: 'start' }); } catch (e) {} }
+          else { for (const id of w.ids) if (!isDone(id)) S.selected.add(id); log('Welle ' + fmtTime(w.from) + ': ' + w.ids.filter((id) => !isDone(id)).length + ' Konten ausgewählt.'); }
+          this.dirty('table', 'waves'); return;
+        }
         if (d.block) { enqueue([d.block], true); startQueue(); return; }
         if (d.remove) {
           if (!S.removeTpl) { this.flashHint('Für „Entfernen“ zuerst Lernschritt 3: einmal ein Konto per Hand als Follower entfernen.'); log('Erst Lernschritt 3 (Follower entfernen) ausführen.', 'warn'); return; }
@@ -1657,6 +1777,7 @@
             break;
           case 'qstart': startQueue(); break;
           case 'qpause': pauseQueue(); break;
+          case 'wavesoff': S.waveFilter = null; S.waveKey = 0; this.dirty('table', 'waves'); break;
           case 'qclear': S.queue = []; persist('queue'); this.dirty('queue', 'table'); break;
           case 'unpause':
             if (S.pauseReason === 'Ruhezeit') S.hoursOverrideDay = today();
@@ -1829,6 +1950,7 @@
       if (all || parts.has('setup')) this.renderSetup();
       if (all || parts.has('bar') || parts.has('setup')) this.renderBar();
       if (all || parts.has('queue')) this.renderQueue();
+      if (all || parts.has('waves') || parts.has('table')) this.renderWaves();
       if (all || parts.has('table')) this.renderTable();
       if (all || parts.has('log')) this.renderLog();
       if (all || parts.has('debug')) this.renderDebug();
@@ -1995,6 +2117,28 @@
         : 'Noch keine verdächtigen Konten – erst scannen. Ein voller Tag (' + perDay + ' Blocks) dauert ca. ' + mins + ' min Laufzeit.');
     },
 
+    renderWaves() {
+      const el = this.q('.waves'); if (!el) return;
+      const known = Object.keys(S.followTimes).filter((id) => S.users[id]).length;
+      const st = S.actStats;
+      let h = '<p class="muted">Zeigt, welche Follower kurz hintereinander gekommen sind. Öffne dafür auf threads.com die <b>Aktivität</b> (Herz-Symbol), wähle <b>„Follows“</b> und scrolle nach unten. Das Tool liest die Zeitpunkte mit.</p>' +
+        '<p class="muted">Zeitpunkte bekannt: <b>' + known + '</b> von ' + Object.keys(S.users).length + ' Followern' +
+        (st.reqs ? ' · ' + st.reqs + ' Aktivitäts-Abrufe gelesen' : '') + '</p>';
+      if (st.reqs >= 3 && !known) h += '<p class="warnbox">Aktivität wurde gelesen, aber es wurden keine Folge-Zeitpunkte erkannt. Bitte unter „Diagnose“ die Info kopieren und melden.</p>';
+      const waves = known ? computeWaves() : [];
+      if (known && !waves.length) h += '<p class="muted">Noch keine Welle (mind. ' + S.settings.waveMin + ' Konten mit höchstens ' + S.settings.waveGap + ' Min. Abstand).</p>';
+      if (waves.length) {
+        h += '<table class="wv"><thead><tr><th>Zeitraum</th><th>Konten</th><th>Ø Score</th><th>verdächtig</th><th></th></tr></thead><tbody>' +
+          waves.slice(0, 30).map((w, i) => '<tr' + (S.waveKey === w.from ? ' class="on"' : '') + '><td>' + fmtTime(w.from) +
+            (w.to - w.from > 60e3 ? '–' + new Date(w.to).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '') + '</td><td>' + w.ids.length +
+            (w.done ? ' <span class="muted">(' + w.done + ' erledigt)</span>' : '') + '</td><td>' + w.avg + '</td><td>' + w.sus + '</td>' +
+            '<td><button class="link" data-wave="' + i + '">anzeigen</button> <button class="link" data-wavesel="' + i + '">auswählen</button></td></tr>').join('') + '</tbody></table>';
+      }
+      if (S.waveFilter) h += '<p><button data-act="wavesoff">Wellen-Filter aufheben</button></p>';
+      this.wavesCache = waves;
+      el.innerHTML = h;
+    },
+
     renderQueue() {
       rollDay();
       const st = S.settings;
@@ -2107,6 +2251,7 @@
       users: Object.keys(S.users).length, blocked: Object.keys(S.blocked).length, queue: S.queue.length,
       lastScan: S.lastScan, scanBatch: S.settings.scanBatch, hasScanCursor: !!S.scanCursor,
       followerTpl: sanitizeTpl(S.followerTpl), blockTpl: sanitizeTpl(S.blockTpl), removeTpl: sanitizeTpl(S.removeTpl),
+      waves: { known: Object.keys(S.followTimes).length, reqs: S.actStats.reqs, events: S.actStats.events, lastName: S.actStats.lastName, sample: S.actStats.sample },
       captured: S.captured.map((c) => ({ m: c.method, s: c.status, path: shortUrl(c.url), f: c.friendly })),
       log: S.log.slice(-30).map((l) => l.l + ': ' + l.m),
     };
