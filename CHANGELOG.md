@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.16.0
+- Neuer Button „Kommentare prüfen“: liest die Antworten unter deinen letzten Beiträgen. Wer dort kommentiert hat, gilt als echt (Score 0) – auch private Konten. Abschaltbar unter ⚙ → Bewertung → Schutzregeln.
+
 ## 0.15.0
 - Neues Merkmal „keine Antworten“ (+10, einstellbar): Öffentliche Konten ohne Posts werden zusätzlich im Antworten-Tab geprüft. Wer kommentiert, bekommt keinen Malus.
 

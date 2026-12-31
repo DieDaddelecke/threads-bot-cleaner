@@ -7,7 +7,7 @@
 // @updateURL    https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/DieDaddelecke/threads-bot-cleaner/main/threads-bot-cleaner.user.js
 // @license      MIT
-// @version      0.15.0
+// @version      0.16.0
 // @description  Bot-Follower auf Threads finden, prüfen und gedrosselt blockieren / Find, review and throttled-block bot followers on Threads.
 // @match        https://www.threads.com/*
 // @match        https://www.threads.net/*
@@ -34,7 +34,7 @@
   const W = window;
   if (W.__TBC__) return;
 
-  const VERSION = '0.15.0';
+  const VERSION = '0.16.0';
   const NS = 'tbc:';
   const PH = '__TBC_TARGET__';
   const API_RE = /\/(api\/)?graphql|\/api\/v1\//i;
@@ -65,7 +65,7 @@
     threshold: 50, minDelay: 20, maxDelay: 40, dailyLimit: 150, autoResume: true, autoCheck: true, checkParallel: 2, checkDelay: 1,
     skipClear: true, scanBatch: 1000, checkLimit: 300,
     strict: 'ausgewogen', weights: Object.assign({}, DEFAULT_W), spamWords: '', protectWords: '',
-    protectIg: false, protectPrivate: false, protectFollowersOn: false, protectFollowers: 100,
+    protectCommenters: true, protectIg: false, protectPrivate: false, protectFollowersOn: false, protectFollowers: 100,
     activeOn: true, activeFrom: 8, activeTo: 23, breaksOn: true,
     autopilot: false, autopilotScore: 85, dailyCheck: false, dailyBatch: 200,
   };
@@ -86,6 +86,8 @@
     followerTpl: store.get('followerTpl', null),
     blockTpl: store.get('blockTpl', null),
     users: store.get('users', {}),
+    commenters: store.get('commenters', {}), // pk → Zeitpunkt: hat unter deinen Beiträgen geantwortet
+    commentScan: store.get('commentScan', null),
     whitelist: new Set(store.get('whitelist', [])),
     blocked: store.get('blocked', {}),
     removed: store.get('removed', {}),       // als Follower entfernt
@@ -617,6 +619,7 @@
     const st = S.settings;
     if (u.verified) return { s: 0, r: ['verifiziert'] };
     if (u.iFollow) return { s: 0, r: ['du folgst zurück'] };
+    if (st.protectCommenters && S.commenters[u.pk || u.id]) return { s: 0, r: ['hat bei dir kommentiert'] };
     const text = ((u.username || '') + ' ' + (u.name || '') + ' ' + (u.bio || '')).toLowerCase();
     const prot = wordList(st.protectWords).find((w) => text.includes(w));
     if (prot) return { s: 0, r: ['Schutz-Wort „' + prot + '“'] };
@@ -737,6 +740,64 @@
   async function sleepUnless(ms, stopFn) {
     const end = Date.now() + ms;
     while (Date.now() < end && !stopFn()) await sleep(500);
+  }
+
+  /* ------------------------------------- Kommentare unter eigenen Posts */
+
+  // Sammelt alle Konten (außer dir), die in den Daten einer deiner Beitragsseiten als Autor auftauchen.
+  function authorsFromHtml(html, self) {
+    const re = /<script type="application\/json"[^>]*>([\s\S]*?)<\/script>/g;
+    const out = new Map(); const codes = new Set();
+    let m;
+    while ((m = re.exec(html))) {
+      if (!m[1].includes('username')) continue;
+      const j = safeJSON(m[1]); if (!j) continue;
+      walk(j, (o) => {
+        if (o && o.user && typeof o.user.username === 'string' && (o.code || o.taken_at || o.caption !== undefined)) {
+          const un = o.user.username.toLowerCase();
+          if (un === self) { if (o.code) codes.add(String(o.code)); }
+          else if (o.user.pk || o.user.id) out.set(String(o.user.pk || o.user.id), o.user.username);
+        }
+        return true;
+      });
+    }
+    return { authors: out, codes };
+  }
+  async function getHtml(path) {
+    try {
+      const res = await origFetch(path, { credentials: 'include', headers: { accept: 'text/html,application/xhtml+xml' } });
+      return res.ok ? await res.text() : null;
+    } catch (e) { return null; }
+  }
+  async function scanComments() {
+    const self = ((S.followerTpl && S.followerTpl.profile) || currentProfile() || '').toLowerCase();
+    if (!self) { log('Kommentar-Check: erst Lernschritt 1 (eigene Follower-Liste) ausführen.', 'warn'); return; }
+    if (S.checking || S.scanning) return;
+    S.checking = true; S.stopCheck = false; UI.dirty('bar');
+    const max = S.settings.commentPosts || 50;
+    let found = 0; let posts = 0; let fails = 0;
+    try {
+      const prof = await getHtml('/@' + encodeURIComponent(self));
+      const codes = prof ? [...authorsFromHtml(prof, self).codes] : [];
+      for (const c of (S.commentScan && S.commentScan.codes) || []) if (!codes.includes(c)) codes.push(c);
+      if (!codes.length) { log('Kommentar-Check: keine eigenen Beiträge gefunden (Profil @' + self + ').', 'warn'); return; }
+      const list = codes.slice(0, max);
+      for (let i = 0; i < list.length && !S.stopCheck; i++) {
+        S.checkInfo = 'Kommentare prüfen: Beitrag ' + (i + 1) + '/' + list.length + ' · ' + found + ' Konten gefunden';
+        UI.dirty('bar');
+        const html = await getHtml('/@' + encodeURIComponent(self) + '/post/' + encodeURIComponent(list[i]));
+        if (!html) { if (++fails >= 5) { log('Kommentar-Check: zu viele Fehler – abgebrochen.', 'err'); break; } continue; }
+        posts++;
+        for (const [pk] of authorsFromHtml(html, self).authors) { if (!S.commenters[pk]) found++; S.commenters[pk] = Date.now(); }
+        await sleep(rand(1.5, 3) * 1000);
+      }
+      const inList = Object.keys(S.commenters).filter((pk) => S.users[pk]).length;
+      S.commentScan = { ts: Date.now(), posts, codes: list };
+      persist('commenters', 'commentScan');
+      log('Kommentar-Check: ' + posts + ' Beiträge gelesen, ' + found + ' neue Kommentierende · ' + inList + ' davon folgen dir und sind jetzt geschützt.', 'ok');
+    } finally {
+      S.checking = false; S.checkInfo = ''; UI.dirty('bar', 'table');
+    }
   }
 
   async function checkProfiles(onlyIds) {
@@ -1624,6 +1685,7 @@
           case 'scanmore': scan(true); break;
           case 'stopscan': S.stopScan = true; break;
           case 'check': checkProfiles(); break;
+          case 'comments': scanComments(); break;
           case 'stopcheck': S.stopCheck = true; break;
           case 'selsus': {
             const th = S.settings.threshold; const qset = new Set(S.queue);
@@ -1913,7 +1975,8 @@
         (!S.scanning && S.scanCursor && S.followerTpl ? '<button data-act="scanmore">' + (ls && ls.error ? 'Weiter laden' : 'Nächste ' + Number(S.settings.scanBatch || 1000).toLocaleString('de-DE') + ' laden') + '</button>' : '') +
         (S.checking
           ? '<button data-act="stopcheck">Prüfung stoppen</button>'
-          : '<button data-act="check" ' + (Object.keys(S.users).length && !S.scanning ? '' : 'disabled') + ' title="Ruft die Profilseiten langsam ab: Follower, Posts, Bio, Links">Profile prüfen</button>') +
+          : '<button data-act="check" ' + (Object.keys(S.users).length && !S.scanning ? '' : 'disabled') + ' title="Ruft die Profilseiten langsam ab: Follower, Posts, Bio, Links">Profile prüfen</button>' +
+            '<button data-act="comments" ' + (S.followerTpl && !S.scanning ? '' : 'disabled') + ' title="Liest die Antworten unter deinen letzten Beiträgen. Wer dort kommentiert hat, gilt als echt – auch private Konten.">Kommentare prüfen</button>') +
         '<span class="muted">' + (S.scanning || S.checkInfo ? '' : 'bis ' + Number(S.settings.scanBatch).toLocaleString('de-DE') + ' pro Lauf · ') + esc(S.checkInfo || S.scanInfo || (ls ? 'Letzter Scan: ' + fmtTime(ls.ts) + ' · ' + ls.count + ' Follower' + (ls.error ? '' : (S.scanCursor ? ' (weitere vorhanden)' : '')) : 'Noch kein Scan')) +
         (ls && ls.error && !S.scanning ? ' <span class="l-err">· abgebrochen: ' + esc(ls.error) + '</span>' : '') + ('') + '</span>';
     },
@@ -1957,6 +2020,7 @@
         h += '<div class="setrow"><div class="k">Schutz-Wörter<small>Name/Bio enthält eins → nie markiert</small></div><textarea data-text="protectWords" placeholder="z. B. Leipzig, Architektur, FC St. Pauli">' + esc(st.protectWords) + '</textarea><div></div></div>';
         h += '<div class="sub-h">Schutzregeln</div><div class="inline">' + chk('protectIg', 'Konten mit Instagram nie automatisch (nur manuell prüfen)') + '</div>' +
           '<div class="inline">' + chk('protectPrivate', 'Private Konten ausnehmen') + '</div>' +
+          '<div class="inline">' + chk('protectCommenters', 'Wer unter meinen Beiträgen kommentiert hat, ist geschützt') + '</div>' +
           '<div class="inline">' + chk('protectFollowersOn', 'Konten ausnehmen ab') + num('protectFollowers', 1, 100000) + '<span>Followern</span></div>';
       } else if (tab === 'auto') {
         h += '<div class="sub-h">Autopilot</div><div class="inline">' + chk('autopilot', 'Eindeutige Bots automatisch in die Warteschlange') + '</div>';

@@ -9,6 +9,7 @@ Tampermonkey-Userscript, das Bot-Follower auf [Threads](https://www.threads.com)
 ## Funktionen
 
 - **Follower scannen und Profile prüfen.** Daraus entsteht ein **Bot-Score von 0–100** mit nachvollziehbaren Gründen.
+- **Kommentare prüfen:** Wer unter deinen Beiträgen geantwortet hat, gilt als echt, auch bei privaten Konten.
 - **Blockieren oder nur als Follower entfernen**, einzeln oder als Auswahl (**Shift + Klick** für ganze Bereiche).
 - **Gedrosselte Warteschlange** mit zufälligen Pausen, Tageslimit (bei Bedarf für einen Tag aufhebbar), Ruhezeiten, Kaffeepausen und automatischem Stopp, wenn Meta bremst.
 - **Einstellungen (⚙)** für Tempo, Gewichtung, Spam- und Schutz-Wörter. Optional gibt es einen Autopiloten.
@@ -89,7 +90,7 @@ Hilft nichts, kopiere unter Panel → Diagnose die **Diagnose-Info** und melde s
 | leere Bio ohne Links | +10 |
 | kein Instagram verknüpft | +10 |
 
-Verifizierte Konten und Konten, denen du folgst, bekommen immer 0.
+Verifizierte Konten, Konten, denen du folgst, und Konten, die bei dir kommentiert haben, bekommen immer 0.
 </details>
 
 ## Datenschutz
